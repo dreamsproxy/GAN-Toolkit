@@ -67,3 +67,5 @@ This example describes a proposed experiment. The record can be kept alongside r
 | Controlled change | Halve the generator learning rate. Retain discriminator settings, update ratio and the original evaluation schedule. |
 | Selection and comparison | Record matched seeds, dataset and code versions, images seen, selected and final checkpoint IDs, sample counts, metric settings and wall time. |
 | Decision rule | Adopt only if the predeclared coverage gain persists across seeds within the agreed precision and runtime budgets. Record the outcome as adopted, rejected or inconclusive. |
+
+For executable examples of the gradient, score-agreement, nearest-neighbor, spatial-response and failure-replay checks, see the [diagnostics walkthrough](diagnostics.md).

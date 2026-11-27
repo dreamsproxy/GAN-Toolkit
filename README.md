@@ -10,6 +10,12 @@ Train an image GAN from your own TensorFlow model definitions, then evaluate the
 | `evaluate` | Real and generated images, compatible caches or two feature matrices | FID, KID and precision/recall/density/coverage |
 | `compare` | Exported epoch directory + one real reference | Checkpoint-by-checkpoint metrics in CSV and JSON, plus optional fixed-critic AUC |
 | `auc` | Two score files, or a frozen critic + two image folders | Tie-aware ROC AUC, ROC curve, score distributions and optional confidence interval |
+| `neighbors` | Training, held-out and generated image folders or feature caches | Nearest-neighbor gallery, all matched IDs and distances, held-out control |
+| `agreement` | Frozen critics, separate real calibration images and named image pools | Per-image scores and pairwise agreement in raw units and calibration IQR units |
+| `fields` | One image and one or two spatial critics | Shared-scale heatmaps, translated fields, aligned differences and overlap masks |
+| `gradients` | A generator, critic and optional Python loss definitions | Per-loss weighted gradient norms, pairwise cosines and combined gradient norm |
+| `replay` | First nonfinite update saved by `train --record-failures` | Replay verdict and numerical diagnostics |
+| `gui` | Local files and directories | A desktop interface to the same commands and reports |
 
 ## Install
 
@@ -26,9 +32,21 @@ gan-toolkit --help
 
 On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`. For metrics on arrays and score files, `python -m pip install -e .` is enough. `python -m gan_toolkit` accepts the same commands as `gan-toolkit`.
 
+## Open the desktop workspace
+
+```bash
+gan-toolkit gui
+```
+
+Select a command, choose local inputs and an output path, then start the run. The desktop uses your current Python environment, shows the command and its output, and lets you inspect the resulting reports. The GUI uses Tk. Run `python -m tkinter` to check that your Python installation has a working desktop display. The CLI also works on headless machines.
+
+![GAN Toolkit displaying the input image and the raw and centered spatial critic fields](docs/desktop-fields.png)
+
+For a live walkthrough, try the [spatial critic and nearest-neighbor galleries](docs/diagnostics.md). Both examples use synthetic shapes that you can generate locally.
+
 ## Run a complete example
 
-The example generates its own small train and validation folders of colored shapes. The run demonstrates the interfaces; its scores have no benchmark significance. Use new output paths for a fresh run. The first image-feature evaluation downloads the public Keras ImageNet weights (about 88 MB).
+The example generates its own small train, validation and calibration folders of colored shapes. The run demonstrates the interfaces; its scores have no benchmark significance. Use new output paths for a fresh run. The first image-feature evaluation downloads the public Keras ImageNet weights (about 88 MB).
 
 ```bash
 python examples/make_demo_data.py data/shapes
@@ -92,6 +110,10 @@ gan-toolkit auc real_scores.csv fake_scores.csv --bootstrap 1000 --seed 7 --out 
 Feature matrices have shape `(images, features)`. Both raw matrices must use the same encoder and preprocessing. For toolkit caches the protocol identifiers are checked. AUC accepts a numeric column in `.npy`, `.txt` or `.csv`, including a named `score` column in a wider CSV. Use held-out scores, pooled across batches. Use `--lower-is-real` for reversed polarity. `--probabilities` is for outputs that already represent probabilities and adds probability summaries and Brier score. A raw Wasserstein score or logit has no intrinsic probability interpretation. For images, match the critic's trained input range with `--value-range`.
 
 The optional percentile bootstrap interval resamples images independently within each class. Groups of correlated frames or repeated subjects require group-aware resampling for uncertainty estimates. KID subset spread and AUC confidence intervals quantify different things.
+
+## Diagnose a trained model
+
+The [diagnostics walkthrough](docs/diagnostics.md) includes runnable examples for inspecting individual neighbors, comparing independent critics, viewing spatial responses, checking loss-gradient cancellation and replaying a captured failure.
 
 ## Make the next experiment count
 

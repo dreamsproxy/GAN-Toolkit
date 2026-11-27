@@ -10,6 +10,13 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
+from . import agreement, failures, fields, gradients, neighbors
+
+
+DIAGNOSTICS = {
+    "agreement": agreement, "fields": fields, "gradients": gradients,
+    "neighbors": neighbors, "replay": failures,
+}
 
 
 def positive(value):
@@ -53,6 +60,8 @@ def parser_for_cli():
     train.add_argument("--score-reduction", choices=["mean", "sum"], default="mean")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--resume", action="store_true")
+    train.add_argument("--record-failures", action="store_true",
+                       help="Capture the first nonfinite training update for offline replay, including its input data")
     train.add_argument("--export-every", type=positive, default=0, help="Keep a portable model pair every N epochs")
 
     sample = commands.add_parser("sample", help="Sample a saved generator with fixed-seed noise")
@@ -108,6 +117,9 @@ def parser_for_cli():
     for command in (train, sample, compare, auc):
         command.add_argument("--definitions", type=Path, metavar="PYTHON_FILE",
                              help="Import trusted custom Keras layers before loading saved models")
+    for diagnostic in DIAGNOSTICS.values():
+        diagnostic.register(commands)
+    commands.add_parser("gui", help="Open the local desktop workspace")
     return parser
 
 
@@ -161,7 +173,13 @@ def feature_input(path, options, models):
 
 
 def execute(args):
-    if args.command == "train":
+    if args.command == "gui":
+        from .gui import launch
+
+        launch()
+    elif args.command in DIAGNOSTICS:
+        DIAGNOSTICS[args.command].run(args)
+    elif args.command == "train":
         from .training import train
 
         options = vars(args).copy()
@@ -240,11 +258,10 @@ def main(argv=None):
     parser = parser_for_cli()
     args = parser.parse_args(argv)
     try:
-        if args.command in {"evaluate", "auc"} and args.out is not None:
-            inputs = [args.real, args.fake]
-            if getattr(args, "model", None):
-                inputs.append(args.model)
-            if any(args.out.resolve() == source.resolve() for source in inputs):
+        if getattr(args, "out", None) is not None:
+            output = args.out.resolve()
+            inputs = [value for key, value in vars(args).items() if key != "out" and isinstance(value, Path)]
+            if any(output == source.resolve() for source in inputs):
                 raise ValueError("Choose a report path distinct from the inputs")
         definitions = vars(args).pop("definitions", None)
         if definitions is None:

@@ -13,7 +13,7 @@ def main():
     args = parser.parse_args()
     args.directory.mkdir(parents=True, exist_ok=False)
     rng = np.random.default_rng(2026)
-    for split, count in [("train", 64), ("validation", 32)]:
+    for split, count in [("train", 64), ("validation", 32), ("calibration", 32)]:
         directory = args.directory / split
         directory.mkdir()
         for index in range(count):

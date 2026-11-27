@@ -142,41 +142,48 @@ def _image_batches(paths, image_shape, batch_size, seed, epoch):
     mode = {1: "L", 3: "RGB", 4: "RGBA"}[image_shape[2]]
     order = np.random.default_rng(np.random.SeedSequence([seed, epoch])).permutation(len(paths))
     for start in range(0, len(paths), batch_size):
-        selection = [paths[index] for index in order[start:start + batch_size]]
-        yield load_image_batch(selection, image_shape[:2], mode=mode) / 127.5 - 1.0
+        indices = order[start:start + batch_size]
+        pixels = load_image_batch([paths[index] for index in indices], image_shape[:2], mode=mode)
+        yield indices, pixels / 127.5 - 1.0
 
 
-def _steps(tf, generator, critic, g_opt, c_opt, rng, image_shape, latent, objective, gp_weight, reduction):
-    def sample_noise(size):
-        return rng.normal([size, latent])
+def _step_inputs(rng, stage, size, latent, objective):
+    noise = rng.normal([size, latent])
+    alpha = rng.uniform([size, 1, 1, 1]) if stage == "critic" and objective == "wgan-gp" else None
+    return noise, alpha
+
+
+def _update_functions(tf, generator, critic, g_opt, c_opt, objective, gp_weight, reduction, diagnostics=None):
+    """Shared update math for compiled training, eager recording and offline replay."""
 
     def scores(images, training):
         raw = tf.cast(critic(images, training=training), tf.float32)
         flat = tf.reshape(raw, [tf.shape(images)[0], -1])
         return (tf.reduce_sum if reduction == "sum" else tf.reduce_mean)(flat, axis=1)
 
-    def apply(tape, loss, model, optimizer):
+    def apply(tape, loss, model, optimizer, components):
         # Check before changing optimizer state or trainable variables.
         grads = tape.gradient(loss, model.trainable_variables)
         updates = [(grad, var) for grad, var in zip(grads, model.trainable_variables) if grad is not None]
+        if diagnostics is not None:
+            diagnostics.inspect_update(components, model.trainable_variables, grads)
         if not updates:
             raise ValueError(f"Loss has no gradients for {model.name}.")
-        tf.debugging.assert_all_finite(loss, f"Nonfinite {model.name} loss")
+        checks = [tf.debugging.assert_all_finite(loss, f"Nonfinite {model.name} loss")]
         for grad, _ in updates:
-            tf.debugging.assert_all_finite(grad, f"Nonfinite {model.name} gradient")
-        optimizer.apply_gradients(updates)
+            values = grad.values if isinstance(grad, tf.IndexedSlices) else grad
+            checks.append(tf.debugging.assert_all_finite(values, f"Nonfinite {model.name} gradient"))
+        with tf.control_dependencies(checks):
+            optimizer.apply_gradients(updates)
 
-    @tf.function(input_signature=[tf.TensorSpec([None, *image_shape], tf.float32)])
-    def critic_step(real):
-        size = tf.shape(real)[0]
-        fake = tf.cast(generator(sample_noise(size), training=False), tf.float32)
+    def critic_step(real, noise, alpha):
+        fake = tf.cast(generator(noise, training=False), tf.float32)
         with tf.GradientTape() as tape:
             real_score, fake_score = scores(real, True), scores(fake, True)
             penalty = tf.constant(0.0)
             if objective == "logistic":
-                loss = tf.reduce_mean(tf.nn.softplus(-real_score) + tf.nn.softplus(fake_score))
+                adversarial = tf.reduce_mean(tf.nn.softplus(-real_score) + tf.nn.softplus(fake_score))
             else:
-                alpha = rng.uniform([size, 1, 1, 1])
                 mixed = real + alpha * (fake - real)
                 with tf.GradientTape() as inner:
                     inner.watch(mixed)
@@ -186,22 +193,43 @@ def _steps(tf, generator, critic, g_opt, c_opt, rng, image_shape, latent, object
                     raise ValueError("WGAN-GP requires a differentiable critic with respect to input pixels.")
                 norm = tf.sqrt(tf.reduce_sum(tf.square(gradient), axis=[1, 2, 3]) + 1e-12)
                 penalty = tf.reduce_mean(tf.square(norm - 1.0))
-                loss = tf.reduce_mean(fake_score - real_score) + gp_weight * penalty
+                adversarial = tf.reduce_mean(fake_score - real_score)
+            loss = adversarial if objective == "logistic" else adversarial + gp_weight * penalty
+            regularization = tf.constant(0.0)
             if critic.losses:
-                loss += tf.add_n([tf.cast(x, loss.dtype) for x in critic.losses])
-        apply(tape, loss, critic, c_opt)
-        return loss, tf.reduce_mean(real_score), tf.reduce_mean(fake_score), penalty
+                regularization = tf.add_n([tf.cast(x, loss.dtype) for x in critic.losses])
+                loss += regularization
+        real_mean, fake_mean = tf.reduce_mean(real_score), tf.reduce_mean(fake_score)
+        apply(tape, loss, critic, c_opt, dict(real_score=real_mean, fake_score=fake_mean,
+              adversarial=adversarial, gradient_penalty=penalty, regularization=regularization, total=loss))
+        return loss, real_mean, fake_mean, penalty
+
+    def generator_step(noise):
+        with tf.GradientTape() as tape:
+            fake = generator(noise, training=True)
+            value = scores(fake, False)
+            adversarial = tf.reduce_mean(tf.nn.softplus(-value) if objective == "logistic" else -value)
+            loss = adversarial
+            regularization = tf.constant(0.0)
+            if generator.losses:
+                regularization = tf.add_n([tf.cast(x, loss.dtype) for x in generator.losses])
+                loss += regularization
+        apply(tape, loss, generator, g_opt, dict(adversarial=adversarial, regularization=regularization, total=loss))
+        return loss
+
+    return critic_step, generator_step
+
+
+def _compiled_steps(tf, critic_update, generator_update, rng, image_shape, latent, objective):
+    @tf.function(input_signature=[tf.TensorSpec([None, *image_shape], tf.float32)])
+    def critic_step(real):
+        noise, alpha = _step_inputs(rng, "critic", tf.shape(real)[0], latent, objective)
+        return critic_update(real, noise, alpha)
 
     @tf.function(input_signature=[tf.TensorSpec([], tf.int32)])
     def generator_step(size):
-        with tf.GradientTape() as tape:
-            fake = generator(sample_noise(size), training=True)
-            value = scores(fake, False)
-            loss = tf.reduce_mean(tf.nn.softplus(-value) if objective == "logistic" else -value)
-            if generator.losses:
-                loss += tf.add_n([tf.cast(x, loss.dtype) for x in generator.losses])
-        apply(tape, loss, generator, g_opt)
-        return loss
+        noise, _ = _step_inputs(rng, "generator", size, latent, objective)
+        return generator_update(noise)
 
     return critic_step, generator_step
 
@@ -252,7 +280,7 @@ def _export_epoch(output, epoch, generator, critic):
 def train(data_dir, output_dir, *, model_file=None, generator_path=None, critic_path=None,
           template="dcgan", image_size=None, channels=None, latent_dim=None, objective="logistic",
           epochs=10, batch_size=32, learning_rate=0.0002, critic_steps=1, gp_weight=10.0,
-          seed=42, resume=False, score_reduction="mean", export_every=0):
+          seed=42, resume=False, score_reduction="mean", export_every=0, record_failures=False):
     """Train to a total epoch target; resume restores models, Adam state and training RNG.
 
     The zero-argument factory contract is generator()/critic(). Dimensions are
@@ -260,6 +288,7 @@ def train(data_dir, output_dir, *, model_file=None, generator_path=None, critic_
     Each critic update uses a fresh minibatch. Update the generator after each
     critic_steps minibatches, also closing the last partial group at epoch end.
     export_every=N retains a portable model pair for each Nth completed epoch.
+    record_failures enables slower eager updates and archives the first bad update.
     """
     if (objective not in {"logistic", "wgan-gp"} or score_reduction not in {"mean", "sum"} or
             template not in {"dcgan", "mlp"}):
@@ -324,14 +353,25 @@ def train(data_dir, output_dir, *, model_file=None, generator_path=None, critic_
         history = recorded[:first]
         if first and export_every and first % export_every == 0:
             _export_epoch(output, first, generator, critic)
-        c_step, g_step = _steps(tf, generator, critic, g_opt, c_opt, rng, shape, latent,
-                                objective, gp_weight, score_reduction)
+        recorder = None
+        if record_failures:
+            from .failures import FailureRecorder
+            recorder = FailureRecorder(tf, output, config, generator, critic, g_opt, c_opt, rng)
+        updates = _update_functions(tf, generator, critic, g_opt, c_opt, objective, gp_weight,
+                                    score_reduction, recorder.diagnostics if recorder else None)
+        if recorder:
+            c_step, g_step = recorder.wrap(*updates)
+        else:
+            c_step, g_step = _compiled_steps(tf, *updates, rng, shape, latent, objective)
         batches = math.ceil(len(paths) / batch_size)
         for epoch in range(first + 1, epochs + 1):
             sums = [0.0] * 4
             g_sum = 0.0
             g_samples = 0
-            for i, real in enumerate(_image_batches(paths, shape, batch_size, seed, epoch), 1):
+            for i, (indices, real) in enumerate(_image_batches(paths, shape, batch_size, seed, epoch), 1):
+                if recorder:
+                    ids = [paths[j].relative_to(data_dir).as_posix() for j in indices]
+                    recorder.set_batch(epoch, i, indices, ids, real)
                 size = len(real)
                 for j, value in enumerate(c_step(real)):
                     sums[j] += float(value.numpy()) * size
