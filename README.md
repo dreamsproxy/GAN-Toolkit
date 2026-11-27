@@ -13,6 +13,8 @@ Train an image GAN from your own TensorFlow model definitions, then evaluate the
 | `neighbors` | Training, held-out and generated image folders or feature caches | Nearest-neighbor gallery, all matched IDs and distances, held-out control |
 | `agreement` | Frozen critics, separate real calibration images and named image pools | Per-image scores and pairwise agreement in raw units and calibration IQR units |
 | `fields` | One image and one or two spatial critics | Shared-scale heatmaps, translated fields, aligned differences and overlap masks |
+| `timeline` | Fixed real and generated image folders plus ordered spatial critics | Checkpoint plots of score levels, their gap and midpoint, and spatial field statistics |
+| `corruption` | A frozen spatial critic and clean images, with optional paired corruptions and masks | A localization report comparing field changes inside and outside each mask against shifted-mask controls |
 | `gradients` | A generator, critic and optional Python loss definitions | Per-loss weighted gradient norms, pairwise cosines and combined gradient norm |
 | `replay` | First nonfinite update saved by `train --record-failures` | Replay verdict and numerical diagnostics |
 | `gui` | Local files and directories | A desktop interface to the same commands and reports |
@@ -43,6 +45,8 @@ Select a command, choose local inputs and an output path, then start the run. Th
 ![GAN Toolkit displaying the input image and the raw and centered spatial critic fields](docs/desktop-fields.png)
 
 For a live walkthrough, try the [spatial critic and nearest-neighbor galleries](docs/diagnostics.md). Both examples use synthetic shapes that you can generate locally.
+
+For a local TensorFlow workstation, the [checkpoint timeline and masked-corruption walkthrough](docs/spatial-diagnostics.md) covers both the synthetic smoke test and commands for your own models.
 
 ## Run a complete example
 

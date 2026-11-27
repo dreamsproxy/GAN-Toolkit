@@ -10,12 +10,12 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from . import agreement, failures, fields, gradients, neighbors
+from . import agreement, corruption, failures, fields, gradients, neighbors, timeline
 
 
 DIAGNOSTICS = {
     "agreement": agreement, "fields": fields, "gradients": gradients,
-    "neighbors": neighbors, "replay": failures,
+    "neighbors": neighbors, "replay": failures, "timeline": timeline, "corruption": corruption,
 }
 
 

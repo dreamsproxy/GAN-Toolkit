@@ -2,6 +2,8 @@
 
 Start with the synthetic shapes from the [README example](../README.md). These commands assume that the example produced `data/shapes`, `runs/demo` and `samples/demo`. If you made the shapes with version 0.1, generate them in a fresh location to get the additional calibration split. Use a fresh directory for each gallery or agreement report. Each command is also available in `gan-toolkit gui`.
 
+To follow the same image pools across checkpoints or test response against a known edit mask, see the [field timeline and corruption guide](spatial-diagnostics.md).
+
 ## Which images are closest to my generated samples?
 
 ```bash

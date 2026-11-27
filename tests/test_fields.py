@@ -39,6 +39,32 @@ class FieldsTests(unittest.TestCase):
             with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "spatial"):
                 fields._field(lambda *a, **k: np.zeros(shape), np.ones((8, 8, 1)), "zero-one")
 
+    def test_select_spatial_head_in_batched_model(self):
+        class MultiHead:
+            output_names = ["score", "patch"]
+
+            def __call__(self, batch, training):
+                assert not training
+                return [batch.mean(axis=(1, 2, 3)), batch[..., 0]]
+
+        model = MultiHead()
+        pixels = np.full((3, 5, 7, 1), 255, dtype=np.uint8)
+        for selector in ("patch", "1"):
+            raw = fields.field_batch(model, pixels, "minus-one-one", selector)
+            np.testing.assert_array_equal(raw, np.ones((3, 5, 7)))
+        with self.assertRaisesRegex(ValueError, "--field-output"):
+            fields.field_batch(model, pixels, "zero-255")
+        with self.assertRaisesRegex(ValueError, "spatial"):
+            fields.field_batch(model, pixels, "zero-255", "score")
+        with self.assertRaisesRegex(ValueError, "Unknown field output"):
+            fields.field_batch(model, pixels, "zero-255", "2")
+
+        def as_mapping(batch, training):
+            return {"patch": batch, "score": batch.mean()}
+
+        raw = fields.field_batch(as_mapping, pixels, "zero-one", "patch")
+        np.testing.assert_array_equal(raw, np.ones((3, 5, 7)))
+
     def test_two_critics_share_scales_and_complete_reports(self):
         class SpatialCritic:
             input_shape = (None, 4, 6, 1)

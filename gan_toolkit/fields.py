@@ -23,6 +23,7 @@ def register(subparsers):
     parser.add_argument("output_dir", type=Path, help="New directory for fields.html, fields.json and fields.npz")
     parser.add_argument("--critic", type=Path, required=True, help="Trusted .keras spatial critic")
     parser.add_argument("--compare-critic", type=Path, help="Second critic or checkpoint with the same input geometry")
+    parser.add_argument("--field-output", help="Spatial output name or zero-based index for a multi-output critic")
     parser.add_argument("--shift-y", type=int, default=0, help="Translate down by this many input pixels")
     parser.add_argument("--shift-x", type=int, default=1, help="Translate right by this many input pixels")
     parser.add_argument("--image-size", type=int, nargs=2, metavar=("HEIGHT", "WIDTH"),
@@ -43,23 +44,51 @@ def _translate(pixels, dy, dx):
     return result
 
 
-def _field(model, pixels, value_range):
-    batch = pixels[None]
+def _spatial_output(model, output, selector):
+    if selector is None:
+        if isinstance(output, (list, tuple, dict)):
+            raise ValueError("Select a spatial score map with --field-output for a multi-output critic.")
+        return output
+    selector = str(selector)
+    if isinstance(output, dict):
+        if selector in output:
+            return output[selector]
+        raise ValueError(f"Unknown field output {selector!r}. Available dictionary keys: {list(output)}")
+    outputs = list(output) if isinstance(output, (list, tuple)) else [output]
+    names = list(getattr(model, "output_names", None) or [])
+    if selector in names and len(names) == len(outputs):
+        return outputs[names.index(selector)]
+    if selector.isascii() and selector.isdecimal() and int(selector) < len(outputs):
+        return outputs[int(selector)]
+    raise ValueError(f"Unknown field output {selector!r}. Available names: {names}, indices: 0 to {len(outputs) - 1}")
+
+
+def field_batch(model, pixels, value_range, field_output=None):
+    """Return finite BHW spatial fields for a batch of channels-last pixels in [0,255]."""
+    batch = np.asarray(pixels, dtype=np.float32)
+    if batch.ndim != 4 or any(size == 0 for size in batch.shape):
+        raise ValueError("Expected a nonempty NHWC image batch.")
     if value_range == "minus-one-one":
         batch = batch / 127.5 - 1
     elif value_range == "zero-one":
         batch = batch / 255
-    output = model(batch, training=False)
-    if isinstance(output, (list, tuple, dict)):
-        raise ValueError("Wrap the critic to return a single spatial score map.")
+    elif value_range != "zero-255":
+        raise ValueError("Unknown critic input value range.")
+    output = _spatial_output(model, model(batch, training=False), field_output)
     values = np.asarray(output)
+    if values.dtype.name == "bfloat16":
+        values = values.astype(np.float32)
     if values.ndim == 4 and values.shape[-1] == 1:
         values = values[..., 0]
-    if values.ndim != 3 or values.shape[0] != 1 or values[0].size <= 1:
+    if values.ndim != 3 or values.shape[0] != len(batch) or values.shape[1] * values.shape[2] <= 1:
         raise ValueError("Expected a spatial score map (B,H,W) or (B,H,W,1). Scalar scores cannot form a heatmap.")
     if values.dtype.kind not in "ifu" or not np.isfinite(values).all():
         raise ValueError("The critic produced a nonfinite or nonnumeric spatial field.")
-    return values[0].astype(np.float64)
+    return values.astype(np.float64, copy=False)
+
+
+def _field(model, pixels, value_range, field_output=None):
+    return field_batch(model, pixels[None], value_range, field_output)[0]
 
 
 def _align(translated, size, shift):
@@ -74,9 +103,9 @@ def _align(translated, size, shift):
     return aligned, overlap
 
 
-def _measure(model, pixels, moved, value_range, shift):
-    raw = _field(model, pixels, value_range)
-    shifted = _field(model, moved, value_range)
+def _measure(model, pixels, moved, value_range, shift, field_output=None):
+    raw = _field(model, pixels, value_range, field_output)
+    shifted = _field(model, moved, value_range, field_output)
     if raw.shape != shifted.shape:
         raise ValueError("The spatial field shape changed between the two views.")
     aligned, overlap = _align(shifted, pixels.shape[:2], shift)
@@ -192,7 +221,7 @@ def run(args):
             moved = _translate(pixels, *shift)
         elif (size, mode) != first_geometry:
             raise ValueError("Both critics must accept the same input size and channel mode.")
-        fields, stats = _measure(model, pixels, moved, args.value_range, shift)
+        fields, stats = _measure(model, pixels, moved, args.value_range, shift, args.field_output)
         prefix = f"critic_{index + 1}"
         records.append(fields)
         critics.append(dict(label=f"Critic {index + 1}", array_prefix=prefix, model=str(path),
@@ -201,7 +230,8 @@ def run(args):
                   centered=_limit(records, ["centered", "translated_centered"]),
                   difference=_limit(records, ["difference"]))
     report = dict(toolkit_version=__version__, image=str(args.image), image_sha256=_digest(args.image),
-                  input_shape=list(pixels.shape), value_range=args.value_range, shift_y=shift[0], shift_x=shift[1],
+                  input_shape=list(pixels.shape), value_range=args.value_range, field_output=args.field_output,
+                  shift_y=shift[0], shift_x=shift[1],
                   color_limits=limits, critics=critics,
                   geometry="The grid is assumed to cover the input uniformly. At each original field center, "
                            "the translated field is bilinearly sampled at the center plus the shift scaled to field "

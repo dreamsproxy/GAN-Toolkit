@@ -26,7 +26,8 @@ from .gui_reports import preview_for, thumbnail_png
 
 TITLES = {
     "neighbors": "Neighbor gallery", "agreement": "Critic agreement",
-    "fields": "Spatial critic explorer", "gradients": "Loss gradients",
+    "fields": "Spatial critic explorer", "timeline": "Field timeline",
+    "corruption": "Corruption localization", "gradients": "Loss gradients",
     "replay": "Replay a failure", "evaluate": "Distribution metrics",
     "auc": "Critic ROC AUC", "compare": "Checkpoint comparison",
     "features": "Feature cache", "sample": "Generate images", "train": "Train a GAN",
@@ -40,6 +41,21 @@ LABELS = {
     "data_dir": "Training images", "output_dir": "Output folder", "out": "Report file",
     "exports": "Checkpoint exports", "model_path": "Generator model", "k": "Neighbors (k)",
     "fake": "Generated", "real": "Real", "heldout": "Held-out", "batch_size": "Batch size",
+}
+DIAGNOSTIC_LABELS = {
+    "timeline": {"real": "Fixed real images", "generated": "Fixed generated images",
+                 "exports": "Checkpoint exports folder", "critic": "Or choose individual checkpoints",
+                 "reducer": "Field score reduction", "field_output": "Spatial output head"},
+    "corruption": {"clean_dir": "Clean images", "critic": "Spatial critic",
+                   "corrupted_dir": "Paired corrupted images", "mask_dir": "Paired masks",
+                   "patch_fraction": "Synthetic patch fraction"},
+}
+REPORT_BUNDLES = {
+    "neighbors": ("gallery.html", "neighbors.csv", "summary.json"),
+    "fields": ("fields.html", "fields.json"),
+    "agreement": ("agreement.html", "agreement.json", "paired_scores.csv"),
+    "timeline": ("timeline.html", "timeline.json", "timeline.csv", "timeline-images.csv"),
+    "corruption": ("corruption.html", "corruption.json", "corruption.csv"),
 }
 
 
@@ -109,6 +125,8 @@ def path_kind(command, action):
         return "newdir"
     if name in {"out", "cache"}:
         return "save"
+    if command == "timeline" and name in {"real", "generated"}:
+        return "dir"
     if command in {"evaluate", "auc", "compare", "neighbors"} and name in {
             "real", "fake", "train", "heldout", "generated"}:
         return "either"
@@ -179,7 +197,8 @@ class Form:
         groups = [[], []]
         for action in parser._actions:
             if not isinstance(action, argparse._HelpAction):
-                basic = action.required or not action.option_strings or action.dest in FREQUENT
+                basic = (action.required or not action.option_strings or action.dest in FREQUENT
+                         or action.dest in DIAGNOSTIC_LABELS.get(command, {}))
                 groups[0 if basic else 1].append(action)
         self._fields(content, command, groups[0])
         if groups[1]:
@@ -195,7 +214,8 @@ class Form:
             group = ttk.Frame(parent)
             group.pack(fill="x", pady=(0, 8))
             group.columnconfigure(0, weight=1)
-            name = LABELS.get(action.dest, action.dest.replace("_", " ").capitalize())
+            name = DIAGNOSTIC_LABELS.get(command, {}).get(action.dest) or LABELS.get(
+                action.dest, action.dest.replace("_", " ").capitalize())
             if isinstance(action, argparse._AppendAction):
                 ttk.Label(group, text=name, style="Field.TLabel").grid(sticky="w")
                 self._rows(group, action)
@@ -512,13 +532,12 @@ class Workbench:
             ("Toolkit reports", "*.html *.json *.csv"), ("All files", "*")))
         if path:
             path = Path(path)
-            bundles = [
-                ("gallery.html", "neighbors.csv", "summary.json"),
-                ("fields.html", "fields.json"),
-                ("agreement.html", "agreement.json", "paired_scores.csv"),
-            ]
-            for bundle in bundles:
+            for command, bundle in REPORT_BUNDLES.items():
                 if path.name in bundle and (path.parent / bundle[0]).is_file():
+                    if self.process is None and command in self.names:
+                        self.nav.selection_clear(0, "end")
+                        self.nav.selection_set(self.names.index(command))
+                        self.select()
                     self.display_reports([path.parent / name for name in bundle if (path.parent / name).is_file()])
                     self.tabs.select(2)
                     return
