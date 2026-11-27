@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gan-toolkit"
+version = "0.1.0"
+description = "Train TensorFlow GANs and compare image distributions, checkpoints and critic scores."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = ["numpy>=1.24", "scipy>=1.10", "Pillow>=10"]
+
+[project.optional-dependencies]
+tensorflow = ["tensorflow>=2.16,<2.22"]
+
+[project.urls]
+Repository = "https://github.com/dreamsproxy/GAN-Toolkit"
+
+[project.scripts]
+gan-toolkit = "gan_toolkit.cli:main"
+
+[tool.setuptools]
+packages = ["gan_toolkit"]
