@@ -119,7 +119,8 @@ def parser_for_cli():
                              help="Import trusted custom Keras layers before loading saved models")
     for diagnostic in DIAGNOSTICS.values():
         diagnostic.register(commands)
-    commands.add_parser("gui", help="Open the local desktop workspace")
+    gui = commands.add_parser("gui", help="Browse runs, results and analyses in a working folder")
+    gui.add_argument("--workspace", "--cwd", type=Path, help="Working directory to open (default: last folder or current directory)")
     return parser
 
 
@@ -176,7 +177,7 @@ def execute(args):
     if args.command == "gui":
         from .gui import launch
 
-        launch()
+        launch(args.workspace)
     elif args.command in DIAGNOSTICS:
         DIAGNOSTICS[args.command].run(args)
     elif args.command == "train":

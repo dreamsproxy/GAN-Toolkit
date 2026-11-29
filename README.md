@@ -17,7 +17,7 @@ Train an image GAN from your own TensorFlow model definitions, then evaluate the
 | `corruption` | A frozen spatial critic and clean images, with optional paired corruptions and masks | A localization report comparing field changes inside and outside each mask against shifted-mask controls |
 | `gradients` | A generator, critic and optional Python loss definitions | Per-loss weighted gradient norms, pairwise cosines and combined gradient norm |
 | `replay` | First nonfinite update saved by `train --record-failures` | Replay verdict and numerical diagnostics |
-| `gui` | Local files and directories | A desktop interface to the same commands and reports |
+| `gui` | A working folder containing one or more runs | Searchable run inventory, report previews and a queue for missing analyses |
 
 ## Install
 
@@ -37,12 +37,14 @@ On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`. For metrics o
 ## Open the desktop workspace
 
 ```bash
-gan-toolkit gui
+gan-toolkit gui --workspace "/path/to/experiments"
 ```
 
-Select a command, choose local inputs and an output path, then start the run. The desktop uses your current Python environment, shows the command and its output, and lets you inspect the resulting reports. The GUI uses Tk. Run `python -m tkinter` to check that your Python installation has a working desktop display. The CLI also works on headless machines.
+Select a run to see its checkpoints, manifests, reports and available analyses. **Open result** displays an existing report. **Run all missing** queues the available work for that run and handles prerequisites such as sampling and feature extraction. To run just one diagnostic, select it and click **Run selected**. If a dataset or model head needs clarification, set it once under **Inputs**.
 
-![GAN Toolkit displaying the input image and the raw and centered spatial critic fields](docs/desktop-fields.png)
+![The run browser showing two experiments and the selected run's completed metrics, prior AUC report and remaining analyses](docs/desktop-run-browser.png)
+
+On the next launch, `gan-toolkit gui` reopens your last working folder. Use **Choose folder...** to switch projects, **Refresh** after another process writes new checkpoints, or **Manual tools** for individual CLI workflows. The desktop uses Tk and the current Python environment. `python -m tkinter` checks desktop availability. See the [run browser guide](docs/run-browser.md) for legacy model layouts, input selection and how the queue reuses results.
 
 For a live walkthrough, try the [spatial critic and nearest-neighbor galleries](docs/diagnostics.md). Both examples use synthetic shapes that you can generate locally.
 

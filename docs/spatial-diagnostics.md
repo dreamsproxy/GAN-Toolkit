@@ -8,7 +8,7 @@ python -m pip install -e .
 python -m gan_toolkit gui
 ```
 
-For a fresh environment, follow the [installation guide](../README.md#install). In the desktop app choose **Field timeline** or **Corruption localization**. The CLI examples below run the same analyses.
+For a fresh environment, follow the [installation guide](../README.md#install). In the desktop app, choose the working folder, select a run and use **Run selected** on **Field timeline** or **Corruption localization**. **Open in manual tools** gives access to individual checkpoint choices, paired masks and other CLI options. The CLI examples below run the same analyses.
 
 ## Try both on synthetic shapes
 

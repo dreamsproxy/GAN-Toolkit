@@ -106,7 +106,7 @@ def sample_generator(model_path, output_dir, *, count, batch_size=32, seed=0,
                 Image.fromarray(sample).save(stage / f"{index:08d}.png")
 
         metadata = {
-            "model_file": model_path.name, "model_sha256": model_hash.hexdigest(),
+            "model_file": model_path.name, "model_path": str(model_path.resolve()), "model_sha256": model_hash.hexdigest(),
             "count": int(count), "batch_size": int(batch_size), "seed": int(seed),
             "latent_distribution": "standard normal", "latent_rng": "NumPy PCG64",
             "numpy_version": np.__version__, "tensorflow_version": tf.__version__,

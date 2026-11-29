@@ -318,12 +318,21 @@ def train(data_dir, output_dir, *, model_file=None, generator_path=None, critic_
     with _run_lock(output):
         config_path = output / "run.json"
         if resume:
-            if not config_path.is_file() or json.loads(config_path.read_text(encoding="utf8")) != config:
+            recorded = json.loads(config_path.read_text(encoding="utf8")) if config_path.is_file() else {}
+            if isinstance(recorded, dict):
+                recorded.pop("data_dir", None)
+                recorded.pop("critic_output_shape", None)
+            if recorded != config:
                 raise ValueError("Missing or mismatched run settings, model files, or dataset manifest on resume.")
         elif any(p.name != ".train.lock" for p in output.iterdir()):
             raise ValueError("Choose an empty output directory for a new run, or resume an existing run.")
-        else:
-            _json(config_path, config)
+        # Input location is descriptive. Resume uses the dataset content manifest
+        # above so moving a verified dataset or loading an older run remains valid.
+        metadata = dict(config, data_dir=str(Path(data_dir).resolve()))
+        critic_shape = getattr(critic, "output_shape", None)
+        if isinstance(critic_shape, tuple):
+            metadata["critic_output_shape"] = list(critic_shape[1:])
+        _json(config_path, metadata)
         rng = tf.random.Generator.from_seed(seed)
         g_opt = tf.keras.optimizers.Adam(learning_rate, beta_1=0.5, beta_2=0.999)
         c_opt = tf.keras.optimizers.Adam(learning_rate, beta_1=0.5, beta_2=0.999)

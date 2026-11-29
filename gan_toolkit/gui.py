@@ -10,7 +10,6 @@ import subprocess
 import sys
 import threading
 import time
-import webbrowser
 from pathlib import Path
 
 try:
@@ -20,6 +19,7 @@ try:
 except ImportError:  # The CLI and the form's argument logic also run without Tk.
     tk = None
 
+from . import desktop_settings
 from .cli import parser_for_cli
 from .gui_reports import preview_for, thumbnail_png
 
@@ -136,29 +136,34 @@ def path_kind(command, action):
     return "file" if action.type is Path else None
 
 
-def report_files(values):
+def report_files(values, cwd=None):
     """Limit discovery to the selected report or the top level of this run."""
     result = []
     for key in ("out", "output_dir", "output", "out_dir"):
         if not values.get(key):
             continue
         path = Path(values[key])
+        if cwd is not None and not path.is_absolute():
+            path = Path(cwd) / path
         candidates = path.iterdir() if path.is_dir() else [path]
         result.extend(p for p in candidates if p.is_file() and p.suffix.lower() in {".html", ".json", ".csv"})
     return sorted(set(result), key=lambda p: (p.suffix.lower() != ".html", p.name))
 
 
 def child_command(command, args):
-    return [sys.executable, "-u", "-m", "gan_toolkit", command, *args]
+    from .workspace_jobs import worker_command
+    return worker_command([command, *args])
 
 
 def _pick(entry, kind):
+    base = getattr(entry.winfo_toplevel(), "working_folder", Path.cwd())
+    options = dict(parent=entry, initialdir=base)
     if kind == "file":
-        path = filedialog.askopenfilename(parent=entry)
+        path = filedialog.askopenfilename(**options)
     elif kind == "save":
-        path = filedialog.asksaveasfilename(parent=entry)
+        path = filedialog.asksaveasfilename(**options)
     else:
-        path = filedialog.askdirectory(parent=entry, mustexist=kind != "newdir")
+        path = filedialog.askdirectory(**options, mustexist=kind != "newdir")
     if path:
         entry.delete(0, "end")
         entry.insert(0, path)
@@ -178,7 +183,8 @@ def _entry(parent, row, column, variable, kind=None):
 
 
 class Form:
-    def __init__(self, parent, command, parser):
+    def __init__(self, parent, command, parser, defaults=None):
+        self.defaults = defaults or {}
         self.frame = ttk.Frame(parent)
         self.frame.columnconfigure(0, weight=1)
         self.frame.rowconfigure(0, weight=1)
@@ -220,7 +226,11 @@ class Form:
                 ttk.Label(group, text=name, style="Field.TLabel").grid(sticky="w")
                 self._rows(group, action)
             else:
-                value = initial_value(action)
+                value = self.defaults.get(action.dest, initial_value(action))
+                if isinstance(value, (tuple, list)):
+                    value = " ".join(map(str, value))
+                if value is None:
+                    value = ""
                 if isinstance(action, argparse._StoreTrueAction):
                     var = tk.BooleanVar(value=value)
                     ttk.Checkbutton(group, text=name, variable=var).grid(sticky="w")
@@ -256,11 +266,11 @@ class Form:
         ttk.Label(group, text="  /  ".join(names), style="Hint.TLabel").grid(sticky="w")
         box = ttk.Frame(group)
         box.grid(sticky="ew")
-        def add():
+        def add(initial=()):
             line = ttk.Frame(box)
             line.pack(fill="x", pady=2)
             line.columnconfigure(len(names) - 1, weight=1)
-            values = [tk.StringVar() for _ in names]
+            values = [tk.StringVar(value=str(initial[i]) if i < len(initial) else "") for i in range(len(names))]
             ttk.Entry(line, textvariable=values[0], width=13).grid(row=0, column=0, sticky="ew", padx=(0, 4))
             if len(names) == 2:
                 _entry(line, 0, 1, values[1], "dir" if action.dest in {"pool", "pools"} else "file")
@@ -269,8 +279,13 @@ class Form:
                 line.destroy()
             ttk.Button(line, text="Remove", width=8, command=remove).grid(row=0, column=len(names), padx=(4, 0))
             rows.append(values)
-        for _ in range(2 if action.dest in {"critic", "critics"} else 1):
-            add()
+        initial = self.defaults.get(action.dest) or []
+        if initial:
+            for v in initial:
+                add(v if isinstance(v, (tuple, list)) else (v,))
+        else:
+            for _ in range(2 if action.dest in {"critic", "critics"} else 1):
+                add()
         ttk.Button(group, text="Add row", command=add).grid(sticky="w", pady=(3, 0))
         self.readers[action.dest] = lambda: [tuple(v.get() for v in row) for row in rows]
 
@@ -279,10 +294,15 @@ class Form:
 
 
 class Workbench:
-    def __init__(self, root):
+    def __init__(self, root, workspace=None):
+        from .run_browser import RunBrowser
+
         self.root = root
+        self.workspace = desktop_settings.initial_workspace(workspace)
+        self.root.working_folder = self.workspace
+        self.batch = None
         root.title("GAN Toolkit")
-        root.geometry("980x700")
+        root.geometry("1110x760")
         root.minsize(720, 500)
         style = ttk.Style(root)
         style.theme_use("clam")
@@ -305,9 +325,18 @@ class Workbench:
         self.report_paths = []
 
         root.columnconfigure(1, weight=1)
-        root.rowconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+        toolbar = ttk.Frame(root, padding=(12, 6))
+        toolbar.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.mode = tk.StringVar(value="browser")
+        for mode, title, callback in (("browser", "Run browser", self.show_browser),
+                                      ("manual", "Manual tools", self.show_manual)):
+            ttk.Radiobutton(toolbar, value=mode, text=title, variable=self.mode,
+                            command=callback, style="Toolbutton").pack(side="left", padx=(0, 5))
+        self.queue_link = ttk.Button(toolbar, text="View queue", command=self.show_queue)
         nav = tk.Frame(root, bg="#173b38", padx=12, pady=16)
-        nav.grid(row=0, column=0, sticky="nsew")
+        self.nav_frame = nav
+        nav.grid(row=1, column=0, sticky="nsew")
         tk.Label(nav, text="GAN Toolkit", font=(family, 16, "bold"), fg="white",
                  bg="#173b38").pack(anchor="w", padx=4, pady=(0, 18))
         self.nav = tk.Listbox(nav, height=len(self.names), width=22, activestyle="dotbox",
@@ -319,7 +348,8 @@ class Workbench:
             self.nav.insert("end", TITLES.get(name, name.title()))
         self.nav.bind("<<ListboxSelect>>", self.select)
         main = ttk.Frame(root, padding=(16, 14))
-        main.grid(row=0, column=1, sticky="nsew")
+        self.manual_frame = main
+        main.grid(row=1, column=1, sticky="nsew")
         main.columnconfigure(0, weight=1)
         main.rowconfigure(2, weight=1)
         self.title = ttk.Label(main, style="Heading.TLabel")
@@ -360,10 +390,81 @@ class Workbench:
         self.nav.selection_set(0)
         self.command = None
         self.select()
+        self.browser = RunBrowser(root, self.workspace, on_workspace=self.set_workspace, on_open=self.open_report,
+                                  on_manual=self.open_manual, on_run=self.run_batch, load_options=desktop_settings.load_options,
+                                  save_options=desktop_settings.save_options)
+        self.browser.frame.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        self.show_browser()
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             root.bind(event, self._scroll, add="+")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll_id = root.after(70, self.poll)
+
+    def set_workspace(self, path):
+        self.workspace = Path(path).resolve()
+        self.root.working_folder = self.workspace
+        # Manual fields from the previous workspace can contain relative paths.
+        for form in self.forms.values():
+            form.frame.destroy()
+        self.forms.clear()
+        self.command = None
+        self.select()
+        try:
+            desktop_settings.remember_workspace(self.workspace)
+        except OSError as exc:
+            self.status.set(f"Could not remember folder: {exc}")
+
+    def show_browser(self):
+        self.mode.set("browser")
+        self.manual_frame.grid_remove()
+        self.nav_frame.grid_remove()
+        self.browser.frame.grid()
+
+    def show_manual(self):
+        self.mode.set("manual")
+        self.browser.frame.grid_remove()
+        self.manual_frame.grid()
+        self.nav_frame.grid()
+
+    def open_manual(self, command, defaults):
+        if self.process is not None:
+            return
+        if command in self.names:
+            self.nav.selection_clear(0, "end")
+            self.nav.selection_set(self.names.index(command))
+            self.select()
+            self.forms[command].frame.destroy()
+            parser = self.workflows[command][0]
+            self.forms[command] = Form(self.setup, command, parser, defaults)
+            self.forms[command].frame.pack(fill="both", expand=True)
+            self.tabs.select(0)
+        self.show_manual()
+
+    def show_queue(self):
+        if self.batch is not None:
+            self.batch.window.deiconify()
+            self.batch.window.lift()
+
+    def run_batch(self, run, actions, selected_keys, on_finish):
+        from .batch_window import BatchWindow
+
+        if self.batch is not None or self.process is not None or not selected_keys:
+            return
+        self.browser.set_busy(True)
+        self.run_button.configure(state="disabled")
+        self.queue_link.pack(side="right")
+
+        def completed():
+            self.batch = None
+            self.queue_link.pack_forget()
+            if self.closing:
+                self._destroy()
+                return
+            self.run_button.configure(state="normal")
+            self.browser.set_busy(False)
+            on_finish()
+
+        self.batch = BatchWindow(self.root, self.workspace, run, actions, selected_keys, completed)
 
     def select(self, _event=None):
         selection = self.nav.curselection()
@@ -401,8 +502,10 @@ class Workbench:
         self.log.configure(state="disabled")
 
     def start(self):
-        if self.process is not None:
+        if self.process is not None or self.batch is not None:
             return
+        from .workspace_jobs import worker_env
+
         self.run_values = self.forms[self.command].values()
         self.started_at = time.time()
         try:
@@ -410,18 +513,20 @@ class Workbench:
             argv = child_command(self.command, args)
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                                    env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                                    cwd=self.workspace, env=worker_env())
         except (ValueError, OSError) as exc:
             messagebox.showerror("Cannot start workflow", str(exc), parent=self.root)
             return
         self.process = proc
+        self.browser.set_busy(True)
         self.stopping = False
         self.status.set("Running " + TITLES.get(self.command, self.command))
         self.run_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         self.nav.configure(state="disabled")
         self.display_reports([])
-        preview = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+        command = [sys.executable, "-m", "gan_toolkit", self.command, *args]
+        preview = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
         self.write_log(preview + "\n\n", clear=True)
         self.tabs.select(1)
 
@@ -449,17 +554,19 @@ class Workbench:
         if code is not None:
             self.process = None
             if self.closing:
-                self.root.destroy()
+                self._destroy()
                 return
             self.run_button.configure(state="normal")
             self.stop_button.configure(state="disabled")
             self.nav.configure(state="normal")
+            self.browser.set_busy(False)
+            self.browser.refresh()
             self.status.set("Stopped" if self.stopping else "Completed" if code == 0 else f"Failed (exit {code})")
             try:
                 if code == 0:
-                    self.report_paths = report_files(self.run_values)
+                    self.report_paths = report_files(self.run_values, self.workspace)
                 elif self.command == "train" and self.run_values.get("record_failures"):
-                    failure = Path(self.run_values["output_dir"]) / "first-failure" / "failure.json"
+                    failure = self.workspace / self.run_values["output_dir"] / "first-failure" / "failure.json"
                     if failure.is_file() and failure.stat().st_mtime >= self.started_at:
                         self.report_paths = [failure]
             except OSError as exc:
@@ -479,12 +586,21 @@ class Workbench:
             self.root.after(1800, lambda: proc.kill() if proc.poll() is None else None)
 
     def close(self):
+        if self.batch is not None:
+            if messagebox.askyesno("Close GAN Toolkit", "Cancel the active queue and close?", parent=self.root):
+                self.closing = True
+                self.batch.stop()
+            return
         if self.process is not None:
             if messagebox.askyesno("Close GAN Toolkit", "Stop the running workflow and close?",
                                    parent=self.root):
                 self.closing = True
                 self.stop()
             return
+        self._destroy()
+
+    def _destroy(self):
+        self.browser.close()
         self.root.after_cancel(self.poll_id)
         self.root.destroy()
 
@@ -531,53 +647,37 @@ class Workbench:
         path = filedialog.askopenfilename(parent=self.root, filetypes=(
             ("Toolkit reports", "*.html *.json *.csv"), ("All files", "*")))
         if path:
-            path = Path(path)
-            for command, bundle in REPORT_BUNDLES.items():
-                if path.name in bundle and (path.parent / bundle[0]).is_file():
-                    if self.process is None and command in self.names:
-                        self.nav.selection_clear(0, "end")
-                        self.nav.selection_set(self.names.index(command))
-                        self.select()
-                    self.display_reports([path.parent / name for name in bundle if (path.parent / name).is_file()])
-                    self.tabs.select(2)
-                    return
-            self.open_report(path)
+            self.open_artifact(Path(path))
+
+    def open_artifact(self, path):
+        path = Path(path)
+        for command, bundle in REPORT_BUNDLES.items():
+            if path.name in bundle and (path.parent / bundle[0]).is_file() and self.process is None:
+                self.show_manual()
+                self.nav.selection_clear(0, "end")
+                self.nav.selection_set(self.names.index(command))
+                self.select()
+                self.display_reports([path.parent / name for name in bundle if (path.parent / name).is_file()])
+                self.tabs.select(2)
+                return
+        self.open_report(path)
 
     def open_report(self, path):
-        try:
-            if not path.is_file():
-                raise ValueError(f"File does not exist: {path}")
-            if path.suffix.lower() == ".html":
-                if not webbrowser.open(path.resolve().as_uri()):
-                    raise ValueError(f"Could not open the browser. Open {path} in a browser.")
-                return
-            if path.suffix.lower() not in {".csv", ".json"}:
-                raise ValueError("Choose an HTML, CSV, or JSON report.")
-            with path.open(encoding="utf-8", errors="replace", newline="") as stream:
-                content = stream.read(160_001)
-        except (ValueError, OSError) as exc:
-            messagebox.showerror("Cannot open report", str(exc), parent=self.root)
-            return
-        window = tk.Toplevel(self.root)
-        window.title(path.name)
-        window.geometry("800x480")
-        text = ScrolledText(window, font="TkFixedFont", wrap="none")
-        bar = ttk.Scrollbar(window, orient="horizontal", command=text.xview)
-        bar.pack(side="bottom", fill="x")
-        text.configure(xscrollcommand=bar.set)
-        text.pack(fill="both", expand=True)
-        text.insert("1.0", content[:160_000])
-        if len(content) > 160_000:
-            text.insert("end", "\n\nPreview limited to 160,000 characters.")
-        text.configure(state="disabled")
+        from .workspace_viewer import open_artifact
+
+        open_artifact(self.root, path)
 
 
-def launch():
+def launch(workspace=None):
     if tk is None:
         raise ValueError("The desktop GUI needs Python with Tk support. On Debian or Ubuntu install python3-tk.")
     try:
         root = tk.Tk()
     except tk.TclError as exc:
         raise ValueError(f"Could not open the desktop GUI. Launch it from a graphical session. ({exc})") from exc
-    Workbench(root)
+    app = Workbench(root, workspace)
+    try:
+        desktop_settings.remember_workspace(app.workspace)
+    except OSError as exc:
+        app.browser.status.set(f"Could not remember folder: {exc}")
     root.mainloop()

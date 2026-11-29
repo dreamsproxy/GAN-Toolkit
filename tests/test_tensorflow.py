@@ -47,6 +47,11 @@ class TensorFlowIntegration(unittest.TestCase):
             self.assertEqual(scores.shape, (5,))
             self.assertTrue(np.all(np.isfinite(scores)))
 
+            # A v0.3 run has no input path or critic shape in its metadata.
+            metadata = json.loads((run / "run.json").read_text())
+            self.assertEqual(metadata.pop("data_dir"), str(self.images))
+            self.assertEqual(metadata.pop("critic_output_shape"), [1])
+            (run / "run.json").write_text(json.dumps(metadata))
             resumed = train(self.images, run, epochs=2, resume=True, **options)
             self.assertEqual(resumed["epochs_completed"], 2)
             trained = self.tf.keras.models.load_model(run / "generator.keras", compile=False)
